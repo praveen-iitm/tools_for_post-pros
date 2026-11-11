@@ -398,13 +398,15 @@ cell `Nu_hot = Nu_cold = Nu(z)`. The summary reports, to tell the causes apart:
 | hot/cold imbalance, and drift of `Nu_hot/Nu_cold/Nu_bulk` over the snapshots (`Nu_series.dat`) | a trend or imbalance means the averaged snapshots include a transient (or are too few); average only later iterations with `--iters` |
 | Pe self-check: best-fit `Pe_eff / Pe_used` | `≈ 1`: the velocity scaling is consistent; far from 1: `Pe` is off. Also gives the flux that a flat profile would have |
 | mass-flux term `max|Pe·T_ref·<ρ cp w>|` (column `Nu_Tref_shift`) | how much Nu(z) would change if `T_ref` were 0; large means `<ρ w>` is not ~0 (non-stationary, or the solver's continuity/energy formulation differs from the assumed conservative one) |
-| horizontal spacing max/min | the horizontal mean is a plain node mean; it is an area average only if this is ~1 |
+| horizontal spacing max/min | with `--area-weights off` the horizontal mean is a plain node mean, an area average only if this is ~1. The default `auto` uses trapezoid area weights on tensor-product (x,y) grids, which matters for grids clustered at the side walls (as in Wan et al.) |
 | s.e.m. over snapshots | assumes independent snapshots, so it is optimistic for closely spaced ones |
 
 Compare `Nu_hot` (not `Nu_bulk`) with a paper's bottom-plate Nusselt number;
 `Nu_bulk` is only meaningful once Nu(z) is flat.
 
 The `.npy` single values are 0-d arrays: `float(np.load("Nu_hot.npy"))`.
+
+**Horizontal averaging** (`--area-weights auto|on|off`). On a tensor-product (x,y) grid the plane average uses trapezoid area weights, so wall-clustered meshes are not over-weighted near the side walls. `off` gives the old plain node mean. The choice is stored in the checkpoint; changing it needs `--no-resume`. The summary also warns if the plate-to-plate `<T>` difference differs from `2ε` (`--epsilon`).
 
 **Normalisation.** `ΔT` = |T(bottom wall) − T(top wall)| from the data, or
 `--delta-T`, or `--epsilon` (ΔT = 2ε when T is scaled by T0); `H` = Z extent

@@ -160,6 +160,10 @@ def main():
                          "must be recomputed, --no-resume)")
     ap.add_argument("--bl-exclude-wall", action="store_true",
                     help="Do not count the plate level itself in N_BL")
+    ap.add_argument("--area-weights", choices=["auto", "on", "off"], default="auto",
+                    help="Horizontal averaging: true area (trapezoid) weights on a tensor-product (x,y) "
+                         "grid vs a plain node mean. auto = area weights when the grid allows it. "
+                         "Matters when the horizontal grid is clustered (e.g. near side walls).")
     ap.add_argument("--no-plot", action="store_true")
     ap.add_argument("--dpi", type=int, default=150)
     ap.add_argument("--workers", type=int, default=None)
@@ -200,7 +204,8 @@ def main():
         coord_tol=args.coord_tol, coord_check_tol=args.coord_check_tol,
         z_tol=args.z_tol, xy_tol=args.xy_tol, node_dtype=np.dtype(args.node_dtype).type,
         workers=args.workers, max_ram_gb=args.max_ram_gb,
-        safety_factor=args.safety_factor, ram_margin=args.ram_margin)
+        safety_factor=args.safety_factor, ram_margin=args.ram_margin,
+        area_weights=args.area_weights)
     print(f"\nAveraged {lev['n_accum']} iteration(s), {len(lev['z_levels'])} Z levels, "
           f"gradient mode: {lev['mode']}")
 
@@ -295,6 +300,12 @@ def main():
                      f"(Nu(z) change if T_ref were 0)")
     else:
         lines.append("mass-flux term      : n/a (checkpoint predates this diagnostic; rerun with --no-resume)")
+    lines.append(f"horizontal average  : {'area-weighted (trapezoid)' if lev.get('area_weights') else 'plain node mean'}")
+    Tw = np.asarray(lev["Tm"])
+    dT_data = abs(Tw[0] - Tw[-1])
+    if args.epsilon is not None and abs(dT_data - 2 * args.epsilon) > 1e-3 * 2 * args.epsilon:
+        lines.append(f"WARNING wall check  : plate-to-plate <T> difference in the data = {dT_data:.6g}, "
+                     f"but 2*epsilon = {2 * args.epsilon:.6g}. The normalisation (or T scaling) is inconsistent.")
     if xy is not None:
         lines.append(f"horizontal spacing  : {xy['n_x']} x {xy['n_y']} columns, max/min dx = "
                      f"{xy['dx_ratio']:.3g}, max/min dy = {xy['dy_ratio']:.3g}")
@@ -307,9 +318,9 @@ def main():
           f"{', Nu_V.npy' if nuv is not None else ''}, BL_thickness_*.npy, Nu_profile.dat, Nu_series.dat, "
           f"Nu_summary.txt -> {out}")
 
-    if xy is not None and max(xy["dx_ratio"], xy["dy_ratio"]) > 1.05:
+    if xy is not None and max(xy["dx_ratio"], xy["dy_ratio"]) > 1.05 and not lev.get("area_weights"):
         print("\nNOTE: the horizontal mesh is non-uniform, so the plain mean over nodes used for every "
-              "horizontal average is not an area average and can bias <rho w T>.")
+              "horizontal average is not an area average and can bias <rho w T>. Use --area-weights on.")
     def drifts(drift, sem, mean):          # beyond 2 s.e.m. AND beyond 0.1 % of the mean
         return n > 2 and abs(drift) > 2 * sem and abs(drift) > 1e-3 * abs(mean)
     if drifts(hot_dr, hot_sem, hot_m) or drifts(cold_dr, cold_sem, cold_m) or drifts(bulk_dr, bulk_sem, bulk_m):
