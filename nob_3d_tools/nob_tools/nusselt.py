@@ -96,13 +96,14 @@ def detect_layout(xyz, z_tol=1e-8, xy_tol=1e-6):
     return out
 
 
-def horizontal_weights(xyz, layout, xy_tol=1e-6):
+def horizontal_weights(xyz, layout, xy_tol=1e-6, Lx=None, Ly=None):
     """
-    Per-node horizontal area weights (N,), normalised to sum to 1 on every Z
-    level, for a tensor-product (x,y) grid (trapezoid rule: wx[i]*wy[j]).
-    The plain node mean over-weights regions where the grid is clustered
-    (e.g. near the side walls); this is the true plane (area) average.
-    Returns None if the level is not a tensor-product grid.
+    Per-node weights dA_i/(Lx*Ly) (N,) for a tensor-product (x,y) grid
+    (trapezoid rule dA = wx[i]*wy[j]), so that  sum_i w_i f_i  is the
+    plane average  (1/(Lx Ly)) * int int f dx dy  (Eq. 20 of Srikanth et al.).
+    Lx, Ly default to the grid extents. The plain node mean over-weights
+    regions where the grid is clustered (e.g. near the side walls).
+    Returns (node_w, Lx, Ly), or None if the level is not a tensor-product grid.
     """
     if layout["col_idx"] is None:
         return None
@@ -113,16 +114,20 @@ def horizontal_weights(xyz, layout, xy_tol=1e-6):
     if len(ux) * len(uy) != len(lvl0) or len(ux) < 2 or len(uy) < 2:
         return None
     def trap(u):
-        u = u.astype(np.float64)
+        u = u.astype(np.float64) * xy_tol
         w = np.zeros(len(u))
         d = np.diff(u)
         w[:-1] += 0.5 * d
         w[1:] += 0.5 * d
-        return w / w.sum()
-    wc = trap(ux)[ix] * trap(uy)[iy]                  # (C,) in column order of level 0
+        return w, float(u[-1] - u[0])
+    wx, ex = trap(ux)
+    wy, ey = trap(uy)
+    Lx = float(Lx) if Lx is not None else ex
+    Ly = float(Ly) if Ly is not None else ey
+    wc = (wx[ix] * wy[iy]) / (Lx * Ly)                # (C,) in column order of level 0
     node_w = np.zeros(xyz.shape[0])
     node_w[layout["col_idx"]] = wc[None, :]
-    return node_w
+    return node_w, Lx, Ly
 
 
 def fd_z(Tg, z):
@@ -324,7 +329,8 @@ def _make_ctx(xyz_ref, layout, mode, t_ref, fe=None, cols=None, diss=False, node
 def compute_level_means(by_iter, ckpt_dir, resume=True, mode="auto", t_ref=None, dissipation=False,
                         coord_tol=1e-6, coord_check_tol=1e-5, z_tol=1e-8, xy_tol=1e-6,
                         node_dtype=np.float64, workers=None, max_ram_gb=None,
-                        safety_factor=4.0, ram_margin=0.8, verbose=True, area_weights="auto"):
+                        safety_factor=4.0, ram_margin=0.8, verbose=True, area_weights="auto",
+                        Lx=None, Ly=None):
     """
     Time-average, per Z level, the convective term rho*cp*w*(T-T_ref), the
     conductive term kappa*dT/dz and T, restartably (see module docstring).
@@ -384,6 +390,11 @@ def compute_level_means(by_iter, ckpt_dir, resume=True, mode="auto", t_ref=None,
         layout = detect_layout(xyz_ref, z_tol, xy_tol)
         mode_used, t_ref_used = meta["mode"], meta["t_ref"]
         use_w = bool(meta.get("area_weights", False))
+        for nm, v in (("Lx", Lx), ("Ly", Ly)):
+            if v is not None and meta.get(nm) is not None and abs(meta[nm] - v) > 1e-9 * abs(v):
+                raise ValueError(f"checkpoint in {ckpt_dir} used {nm}={meta[nm]}, not {v}; use --no-resume.")
+        Lx = meta.get("Lx") if Lx is None else Lx
+        Ly = meta.get("Ly") if Ly is None else Ly
         if verbose:
             done = sum(os.path.isfile(_iter_path(ckpt_dir, it)) for it, _ in items)
             print(f"Resuming from {ckpt_dir}: {xyz_ref.shape[0]:,} points, mode={mode_used}, "
@@ -411,7 +422,7 @@ def compute_level_means(by_iter, ckpt_dir, resume=True, mode="auto", t_ref=None,
         mode_used = ("columns" if have_cols else "fe") if mode == "auto" else mode
         use_w = False
         if area_weights != "off":
-            use_w = horizontal_weights(xyz_ref, layout, xy_tol) is not None
+            use_w = horizontal_weights(xyz_ref, layout, xy_tol, Lx, Ly) is not None
             if area_weights == "on" and not use_w:
                 raise ValueError("--area-weights on needs a tensor-product (x,y) grid on every level.")
         if t_ref is None:
@@ -432,9 +443,11 @@ def compute_level_means(by_iter, ckpt_dir, resume=True, mode="auto", t_ref=None,
         fe = build_fe_operator(xyz_ref, conn.astype(np.int32 if conn.max() < 2**31 else np.int64),
                                full=dissipation)
         del conn
-    node_w = horizontal_weights(xyz_ref, layout, xy_tol) if use_w else None
+    node_w, Lx_used, Ly_used = (horizontal_weights(xyz_ref, layout, xy_tol, Lx, Ly) if use_w
+                                else (None, None, None))
     if verbose:
-        print(f"  horizontal averaging: {'area-weighted (trapezoid)' if use_w else 'plain node mean'}")
+        print("  horizontal averaging: " + (f"Eq. 20 area integral / (Lx*Ly), Lx={Lx_used:.6g}, Ly={Ly_used:.6g}"
+                                            if use_w else "plain node mean"))
     ctx = _make_ctx(xyz_ref, layout, mode_used, t_ref_used, fe, cols=cols_used, diss=dissipation,
                     node_w=node_w)
 
@@ -445,7 +458,7 @@ def compute_level_means(by_iter, ckpt_dir, resume=True, mode="auto", t_ref=None,
         with open(meta_path, "w") as f:
             json.dump({"kind": "nusselt", "dedup_v2": True, "mode": mode_used,
                        "dissipation": bool(dissipation), "area_weights": bool(use_w),
-                       "t_ref": t_ref_used, "n_points": int(xyz_ref.shape[0]),
+                       "Lx": Lx_used, "Ly": Ly_used, "t_ref": t_ref_used, "n_points": int(xyz_ref.shape[0]),
                        "coord_tol": coord_tol}, f)
         del first_data
         gc.collect()
@@ -500,6 +513,7 @@ def compute_level_means(by_iter, ckpt_dir, resume=True, mode="auto", t_ref=None,
             "iters": [it for it, _ in items], "conv_it": conv_it, "cond_it": cond_it,
             "Tm_it": Tm_it, "n_accum": len(items), "mode": mode_used, "t_ref": t_ref_used,
             "n_points": int(xyz_ref.shape[0]), "xy_spacing": xy_spacing_info(xyz_ref, layout), "area_weights": use_w,
+            "Lx": Lx_used, "Ly": Ly_used,
             "diss_it": np.array(diss_it) if dissipation else None,
             "diss": float(np.mean(diss_it)) if dissipation else None}
 
@@ -522,8 +536,9 @@ def nusselt_from_levels(z, conv, cond, Tm, pe, k_ref=1.0, delta_T=None, H=None,
       Nu(z)      = sgn * (Pe*conv - cond) / (k_ref*DeltaT/H)
       Nu_hot     = -sgn * cond at the hot wall level  / (k_ref*DeltaT/H)
       Nu_cold    = -sgn * cond at the cold wall level / (k_ref*DeltaT/H)
-      Nu_bulk    = (1/(z_hi-z_lo)) * integral of Nu(z) dz over bulk_range
-                   (fractions of the height; trapezoid on the mesh levels)
+      Nu_bulk    = 1/(Lx Ly Lz) * int int int Nu dx dy dz = (1/Lz) int Nu(z) dz
+                   (Eq. 20 in 3-D; Lz = z_hi - z_lo of bulk_range, trapezoid on the
+                   mesh levels; Nu(z) is already the (1/(Lx Ly)) int int Nu dx dy)
 
     The wall values use the conductive term only (no-slip: w = 0 there).
     DeltaT defaults to |T_wall,bottom - T_wall,top| from the time-mean

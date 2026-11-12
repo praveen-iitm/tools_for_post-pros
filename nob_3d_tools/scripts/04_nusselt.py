@@ -6,7 +6,11 @@ Nusselt numbers from the raw Tecplot partitions of a Rayleigh-Benard run
 with variable properties (NOB), for comparison with e.g. Wang, Wan, Yan &
 Sun, JFM (2020) doi:10.1017/jfm.2020.66, who define
 
-    Nu = Q / (k * 2*eps / H),     Q = heat flux across a horizontal plane.
+    Nu(x,y,z) = Ec*Pr*( sqrt(Ra*Pr) rho cp w theta - kappa d(theta)/dz )     (Eq. 19)
+    <Nu>      = 1/(Lx Ly Lz) int Nu dV                                       (Eq. 20)
+
+with theta = T as saved in the file (all quantities non-dimensional; no
+reference temperature, no DeltaT, no k_ref) and Ec*Pr = 1 by default.
 
 Z is the vertical direction; the hotter of the two walls (lowest/highest Z
 level) is detected automatically. Q at height z is, in the solver's units,
@@ -76,11 +80,7 @@ Diagnostics (printed and in Nu_summary.txt) for when Nu(z) is not flat:
                        --bulk-range (fractions of H; default the whole
                        height, e.g. 0.1 0.9 to drop the wall layers).
 
-Normalisation: Nu = Q / (k_ref * DeltaT / H) with DeltaT = |T_bottom-wall -
-T_top-wall| from the data (override with --delta-T, or --epsilon for
-DeltaT = 2*eps when T is scaled by T0), H = Z extent (--H), and --k-ref the
-reference conductivity in the solver's units (1 if kappa is scaled by its
-value at T0).
+Normalisation: none beyond the Ec*Pr prefactor of Eq. 19 (--ec-pr, default 1).
 
 Gradient dT/dz (--mode auto|columns|fe): 'columns' (structured/extruded
 mesh with identical (x,y) points on every Z level) uses second-order
@@ -99,7 +99,7 @@ Example
     python 04_nusselt.py \
         --input-dir  /data/praveen/nob_rbc_air_3d/dati \
         --output-dir /data/praveen/nob_rbc_air_3d/nusselt \
-        --ra 1e8 --pr 0.71 --epsilon 0.1 \
+        --ra 1e8 --pr 0.71 \
         --workers 12
 """
 import argparse
@@ -127,19 +127,18 @@ def main():
                          "(1 for thermal-diffusion scaling). Give this OR --ra and --pr.")
     ap.add_argument("--ra", type=float, default=None, help="Rayleigh number (free-fall scaling: Pe = sqrt(Ra*Pr))")
     ap.add_argument("--pr", type=float, default=None, help="Prandtl number (with --ra)")
-    ap.add_argument("--k-ref", type=float, default=1.0,
-                    help="Reference conductivity in the solver's units (default 1: kappa scaled by its value at T0)")
-    dg = ap.add_mutually_exclusive_group()
-    dg.add_argument("--delta-T", type=float, default=None,
-                    help="Wall temperature difference in solver units (default: from the data)")
-    dg.add_argument("--epsilon", type=float, default=None,
-                    help="eps, with DeltaT = 2*eps (T scaled by T0, as in the paper)")
-    ap.add_argument("--H", type=float, default=None, help="Cell height in solver units (default: Z extent)")
+    ap.add_argument("--ec-pr", type=float, default=1.0,
+                    help="Prefactor Ec*Pr of Eq. 19 (default 1: the file's T is the paper's theta, plates at "
+                         "+-0.5, so Ec*Pr*theta = (T-T0)/DeltaT and nothing else is applied)")
+    ap.add_argument("--Lx", type=float, default=None, help="Domain length in x for the plane average, Eq. 20 "
+                                                           "(default: x extent of the grid)")
+    ap.add_argument("--Ly", type=float, default=None, help="Domain length in y for the plane average "
+                                                           "(default: y extent of the grid)")
     ap.add_argument("--bulk-range", nargs=2, type=float, default=[0.0, 1.0], metavar=("LO", "HI"),
                     help="Fractions of the height averaged for Nu_bulk (default 0 1 = whole height)")
-    ap.add_argument("--t-ref", type=float, default=None,
-                    help="Constant subtracted from T in the convective term (default: mean of the two "
-                         "wall temperatures; no physical effect, only reduces round-off)")
+    ap.add_argument("--t-ref", type=float, default=0.0,
+                    help="Constant subtracted from T in the convective term. Default 0: Eq. 19 uses theta "
+                         "itself (T in the file) with no reference temperature")
     ap.add_argument("--mode", choices=["auto", "columns", "fe"], default="auto")
     ap.add_argument("--z-tol", type=float, default=1e-8, help="Tolerance for treating two Z values as one level")
     ap.add_argument("--xy-tol", type=float, default=1e-6, help="Tolerance for matching (x,y) columns")
@@ -183,7 +182,6 @@ def main():
                  "(free-fall scaling, Pe = sqrt(Ra*Pr)). See --help.")
     if not (0.0 <= args.bulk_range[0] < args.bulk_range[1] <= 1.0):
         sys.exit("--bulk-range must satisfy 0 <= LO < HI <= 1")
-    delta_T = 2.0 * args.epsilon if args.epsilon is not None else args.delta_T
     if args.nu_v and args.pr is None:
         sys.exit("--nu-v needs the Prandtl number: add --pr VALUE")
 
@@ -205,12 +203,12 @@ def main():
         z_tol=args.z_tol, xy_tol=args.xy_tol, node_dtype=np.dtype(args.node_dtype).type,
         workers=args.workers, max_ram_gb=args.max_ram_gb,
         safety_factor=args.safety_factor, ram_margin=args.ram_margin,
-        area_weights=args.area_weights)
+        area_weights=args.area_weights, Lx=args.Lx, Ly=args.Ly)
     print(f"\nAveraged {lev['n_accum']} iteration(s), {len(lev['z_levels'])} Z levels, "
           f"gradient mode: {lev['mode']}")
 
     r = nusselt_from_levels(lev["z_levels"], lev["conv"], lev["cond"], lev["Tm"], pe,
-                            k_ref=args.k_ref, delta_T=delta_T, H=args.H,
+                            k_ref=1.0, delta_T=1.0 / args.ec_pr, H=1.0,
                             bulk_range=tuple(args.bulk_range))
 
     out = args.output_dir
@@ -265,11 +263,13 @@ def main():
         f"Nu_hot              : {r['Nu_hot']:.8g}",
         f"Nu_cold             : {r['Nu_cold']:.8g}",
         f"Nu_bulk             : {r['Nu_bulk']:.8g}   (volume average of Nu(z) over z in "
-        f"[{r['bulk_z_range'][0]:.6g}, {r['bulk_z_range'][1]:.6g}])",
+        f"[{r['bulk_z_range'][0]:.6g}, {r['bulk_z_range'][1]:.6g}])  = 1/(Lx Ly Lz) int Nu dx dy dz",
+        f"Lx, Ly, Lz          : {lev.get('Lx') or float('nan'):.8g}, {lev.get('Ly') or float('nan'):.8g}, "
+        f"{float(z[-1] - z[0]):.8g}",
         f"Nu(z) min/mean/max  : {r['Nu_z'].min():.8g} / {r['Nu_z'].mean():.8g} / {r['Nu_z'].max():.8g}",
         f"Nu(z) rel. spread   : {100 * r['rel_spread']:.3g} %   (should be ~0: Q is the same on every plane)",
         f"Pe                  : {pe_note}",
-        f"k_ref, DeltaT, H    : {r['k_ref']:g}, {r['delta_T']:.8g}, {r['H']:.8g}",
+        f"Ec*Pr (Eq. 19)     : {args.ec_pr:g}",
         f"T_ref (convective)  : {lev['t_ref']:.8g}",
         f"gradient mode       : {lev['mode']}",
         "",
@@ -300,12 +300,9 @@ def main():
                      f"(Nu(z) change if T_ref were 0)")
     else:
         lines.append("mass-flux term      : n/a (checkpoint predates this diagnostic; rerun with --no-resume)")
-    lines.append(f"horizontal average  : {'area-weighted (trapezoid)' if lev.get('area_weights') else 'plain node mean'}")
-    Tw = np.asarray(lev["Tm"])
-    dT_data = abs(Tw[0] - Tw[-1])
-    if args.epsilon is not None and abs(dT_data - 2 * args.epsilon) > 1e-3 * 2 * args.epsilon:
-        lines.append(f"WARNING wall check  : plate-to-plate <T> difference in the data = {dT_data:.6g}, "
-                     f"but 2*epsilon = {2 * args.epsilon:.6g}. The normalisation (or T scaling) is inconsistent.")
+    lines.append("horizontal average  : " + ("Eq. 20: (1/(Lx Ly)) int int Nu dx dy, trapezoid dA"
+                                              if lev.get("area_weights") else "plain node mean"))
+    lines.append(f"<T> at the plates   : bottom {float(lev['Tm'][0]):.8g}, top {float(lev['Tm'][-1]):.8g} (T = theta as saved)")
     if xy is not None:
         lines.append(f"horizontal spacing  : {xy['n_x']} x {xy['n_y']} columns, max/min dx = "
                      f"{xy['dx_ratio']:.3g}, max/min dy = {xy['dy_ratio']:.3g}")

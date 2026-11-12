@@ -310,12 +310,12 @@ Other flags: `--iters`, `--z-tol` (what counts as the same Z level), `--pattern`
 
 Computes Nusselt numbers from the raw partition files for comparison with
 Wang, Wan, Yan & Sun, JFM (2020), doi:10.1017/jfm.2020.66, who define
-`Nu = Q / (k·2ε/H)` with Q the heat flux across a horizontal plane. Z is the
+`Nu = Q / (k_ref·ΔT/H)` with Q the heat flux across a horizontal plane. Z is the
 vertical direction; the hotter wall is detected automatically. In the solver's
 units the flux on the plane at height z is
 
 ```
-Q(z) = Pe · <ρ cp w (T − T_ref)>  −  <κ ∂T/∂z>        Nu = Q / (k_ref · ΔT / H)
+Nu(z) = Ec·Pr · ( Pe·<ρ cp w θ>  −  <κ ∂θ/∂z> )        (θ = T in the file, Ec·Pr = 1)
 ```
 
 (`< >` = mean over the nodes of that Z level and over iterations). The time
@@ -327,7 +327,7 @@ time-averaged fields. Fields read: `W, T, rho, cp, kappa`.
 python scripts/04_nusselt.py \
     --input-dir  /data/praveen/nob_rbc_air_3d/dati \
     --output-dir /data/praveen/nob_rbc_air_3d/nusselt \
-    --ra 1e8 --pr 0.71 --epsilon 0.1 --workers 12
+    --ra 1e8 --pr 0.71 --workers 12
 ```
 
 **You must give the Péclet number** (`--pe`, or `--ra` and `--pr`), because it
@@ -406,11 +406,24 @@ Compare `Nu_hot` (not `Nu_bulk`) with a paper's bottom-plate Nusselt number;
 
 The `.npy` single values are 0-d arrays: `float(np.load("Nu_hot.npy"))`.
 
-**Horizontal averaging** (`--area-weights auto|on|off`). On a tensor-product (x,y) grid the plane average uses trapezoid area weights, so wall-clustered meshes are not over-weighted near the side walls. `off` gives the old plain node mean. The choice is stored in the checkpoint; changing it needs `--no-resume`. The summary also warns if the plate-to-plate `<T>` difference differs from `2ε` (`--epsilon`).
+**Local Nusselt number and averages (Eqs. 19–20 of Srikanth et al., Comput. Fluids 302 (2025) 106835).**
+Locally `Nu(x,y,z) = [Pe·ρ cp w (T − T_ref) − κ ∂T/∂z] / (k_ref ΔT/H)` with `Pe = √(RaPr)` (Eq. 19; their
+`Ec·Pr·θ` is `(T − T0)/ΔT`, so `T_ref = T0`, the mean of the plate temperatures by default). The averages follow Eq. 20, extended to 3-D:
 
-**Normalisation.** `ΔT` = |T(bottom wall) − T(top wall)| from the data, or
-`--delta-T`, or `--epsilon` (ΔT = 2ε when T is scaled by T0); `H` = Z extent
-(`--H`); `--k-ref` = reference conductivity in solver units (default 1).
+```
+Nu(z)      = 1/(Lx Ly)    ∫∫ Nu dx dy
+<Nu>_bulk  = 1/(Lx Ly Lz) ∫∫∫ Nu dx dy dz  =  (1/Lz) ∫ Nu(z) dz
+```
+
+`Lx`, `Ly` default to the x and y extents of the grid and `Lz` (`--Lz`, alias of `--H`) to the z extent;
+override with `--Lx --Ly --Lz`. The `dx dy` integral uses trapezoid area weights on a tensor-product (x,y)
+grid, so wall-clustered meshes are not over-weighted (`--area-weights auto|on|off`; `off` = plain node mean,
+which ignores Lx, Ly). `--bulk-range LO HI` restricts the z integral (Lz then is that sub-height). The choice and
+Lx, Ly are stored in the checkpoint; changing them needs `--no-resume`.
+
+**Normalisation.** None beyond Eq. 19's `Ec·Pr` prefactor (`--ec-pr`, default 1). `T` in the file is the paper's θ, all
+quantities are non-dimensional, so there is no `T_ref` (`--t-ref` defaults to 0), no `ΔT`, no `H` and no `k_ref` in the
+formula: `Nu = Ec·Pr·(√(RaPr)·ρ cp w θ − κ ∂θ/∂z)`. The summary prints `<T>` at the two plates so you can check the scaling.
 
 **Gradient dT/dz** (`--mode auto|columns|fe`). `columns`: the mesh has shared Z
 levels and the same (x,y) points on every level; second-order non-uniform finite
