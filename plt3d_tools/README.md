@@ -394,9 +394,12 @@ Only depends on script 01's mean fields, so it can be run any time after
 
 ### `scripts/06_plot_spectrum.py` — plot script 05's output as a PNG
 
-Reads `k.npy` and every `P_<field>.npy` (plus `E_total.npy`, if present)
-from one of script 05's output directories and draws a single log-log
-plot, saved as a PNG. Headless — sets the `Agg` matplotlib backend
+Reads `k.npy` and `E_total.npy` (or builds `E = ½(P_u+P_v+P_w)` if only
+the `P_` files exist) from one of script 05's output directories and draws
+the kinetic-energy spectrum E(k) alone on a log-log plot, saved as a PNG.
+The temperature spectrum `P_T(k)` is written as a **separate** PNG next to
+it (`<name>_T.png`). The u, v, w power spectra are not plotted unless you
+ask for them with `--fields`. Headless — sets the `Agg` matplotlib backend
 itself, so it runs on a login node or inside a job with no display; it
 doesn't read any `grid*.f` snapshots and has no `--workers` flag.
 
@@ -407,8 +410,7 @@ spectrum.
 If `--slope` is given, the script locates where the plotted spectrum
 actually behaves like that power law rather than anchoring anywhere
 fixed. It fits a windowed least-squares line (in log-log space) at every
-position along the curve (`E_total` if present, else the first plotted
-field), restricts the search to **before the curve's steepest point**
+position along the curve (E(k) for the energy plot, `P_T` for the temperature plot), restricts the search to **before the curve's steepest point**
 (a real inertial range can only occur before the dissipation-range
 roll-off — the curve flattening back out into the noise floor at high k
 sweeps back through the same slope value on the way out, which is an
@@ -431,17 +433,17 @@ changes accordingly.
 | Flag | Required | Meaning |
 |---|---|---|
 | `--spectrum-dir` | yes | A script-05 output directory, e.g. `.../post_proc_5-spectrum` or `.../post_proc_5-spectrum_<x>_<y>`. |
-| `--output` | no | PNG path to save to. Default: `<spectrum-dir>/spectrum.png`. |
-| `--fields` | no | Which `P_<field>.npy` to plot (e.g. `u w`). Default: every `P_*.npy` found in `--spectrum-dir`. |
-| `--no-total` | no (flag) | Don't plot `E_total.npy` even if it's present. |
+| `--output` | no | PNG path for the E(k) plot. Default: `<spectrum-dir>/spectrum.png`. The temperature spectrum is saved as `<name>_T.png` beside it (`spectrum_T.png`). |
+| `--fields` | no | Optional extra `P_<field>.npy` curves (e.g. `u w`) overlaid on the E(k) plot. Default: none, E(k) only. |
+| `--no-T` | no (flag) | Skip the separate temperature-spectrum PNG. |
 | `--slope` | no | Overlay a dashed reference line of this log-log slope (e.g. `-1.6667` for Kolmogorov `-5/3`), positioned as described above. |
 | `--normalize-k` | no (flag) | Plot the dimensionless `k·(L/2)` instead of the physical `k`, as described above. |
 | `--title` | no | Plot title. Default: derived from `--spectrum-dir`'s folder name. |
 | `--dpi` | no | Default `150`. |
 
-**Output**: one PNG with all plotted curves on shared log-log axes,
-legended by field name (`P_u`, `P_v`, ..., `E_total`, and
-`k^<slope>  (near k≈…, fit k^…, R²=…)` if `--slope` was given).
+**Output**: `spectrum.png` (E(k), plus any `--fields` overlays, plus the
+`k^<slope>  (near k≈…)` guide if `--slope` was given) and `spectrum_T.png`
+(P_T(k), with the same guide line if `--slope` was given).
 
 ```bash
 python scripts/06_plot_spectrum.py \
