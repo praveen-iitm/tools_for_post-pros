@@ -184,6 +184,10 @@ time and memory than pulling just what you need.
 ## Selecting which iterations to process
 
 Both scripts default to processing every iteration found in `--input-dir`.
+Use only the newest files with `--last N` (all of 01–04): for each block the last `N`
+iterations are kept (e.g. `--last 50` = the 50 newest files of every block). It is applied after
+`--iters`. An iteration that would be left with a block missing is dropped with a warning.
+
 Restrict to specific ones with `--iters`:
 
 ```bash
