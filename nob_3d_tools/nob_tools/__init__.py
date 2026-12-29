@@ -9,7 +9,7 @@ Usage:
     nob_tools.discover_iterations(...)
 """
 
-from .discovery import ALL_VAR_NAMES, FNAME_RE, discover_iterations
+from .discovery import ALL_VAR_NAMES, FNAME_RE, discover_iterations, select_last_per_block
 from .io_tecplot import parse_tecplot_header, read_tecplot_partition, read_variable_partition
 from .dedup import find_duplicates_by_hash, merge_two, merge_partitions
 from .memory_sizing import estimate_iteration_bytes, choose_worker_count, HAVE_PSUTIL
