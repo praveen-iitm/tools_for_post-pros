@@ -30,7 +30,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from nob_tools import (
-    ALL_VAR_NAMES, discover_iterations, choose_worker_count, process_iteration_variable,
+    ALL_VAR_NAMES, discover_iterations, select_last_per_block, choose_worker_count, process_iteration_variable,
 )
 
 
@@ -46,6 +46,9 @@ def main():
                      help="npy: point cloud, no connectivity (default). "
                           "dat: full Tecplot mesh with connectivity, unchanged.")
     ap.add_argument("--iters", nargs="*", type=int, default=None)
+    ap.add_argument("--last", type=int, default=None, metavar="N",
+                    help="Use only the last N iterations of each block (applied after --iters). "
+                         "E.g. --last 50 = the 50 newest files per block.")
     ap.add_argument("--workers", type=int, default=None)
     ap.add_argument("--max-ram-gb", type=float, default=None)
     ap.add_argument("--safety-factor", type=float, default=4.0)
@@ -70,6 +73,8 @@ def main():
     by_iter = discover_iterations(args.input_dir, args.pattern)
     if args.iters is not None:
         by_iter = {it: blocks for it, blocks in by_iter.items() if it in args.iters}
+    if args.last is not None:
+        by_iter = select_last_per_block(by_iter, args.last)
     if not by_iter:
         print("No matching iteration/block files found.")
         return

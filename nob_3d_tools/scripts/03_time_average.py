@@ -67,6 +67,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from nob_tools import (
     ALL_VAR_NAMES,
     discover_iterations,
+    select_last_per_block,
     time_average_field_checkpointed,
     reference_connectivity,
     horizontal_profile,
@@ -85,6 +86,9 @@ def main():
                     help=f"Variable to average. One of: {', '.join(ALL_VAR_NAMES)} (default T)")
     ap.add_argument("--iters", nargs="*", type=int, default=None,
                     help="Only these iteration numbers (default: every iteration found)")
+    ap.add_argument("--last", type=int, default=None, metavar="N",
+                    help="Use only the last N iterations of each block (applied after --iters). "
+                         "E.g. --last 50 = the 50 newest files per block.")
     ap.add_argument("--coord-tol", type=float, default=1e-6,
                     help="Tolerance for matching duplicate nodes at partition interfaces")
     ap.add_argument("--coord-check-tol", type=float, default=1e-5,
@@ -129,6 +133,8 @@ def main():
     by_iter = discover_iterations(args.input_dir, args.pattern)
     if args.iters is not None:
         by_iter = {it: blocks for it, blocks in by_iter.items() if it in args.iters}
+    if args.last is not None:
+        by_iter = select_last_per_block(by_iter, args.last)
     if not by_iter:
         sys.exit("No matching iteration/block files found.")
     print(f"Found {len(by_iter)} iteration(s)")
