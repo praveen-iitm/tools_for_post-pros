@@ -26,6 +26,7 @@ from .time_average import (
     time_average_field_checkpointed,
     reference_connectivity,
     horizontal_profile,
+    report_skipped,
     write_profile_dat,
 )
 

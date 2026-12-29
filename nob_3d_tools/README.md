@@ -184,6 +184,13 @@ time and memory than pulling just what you need.
 ## Selecting which iterations to process
 
 Both scripts default to processing every iteration found in `--input-dir`.
+**Grid mismatches do not stop 03 or 04.** Every iteration's grid is compared with the reference
+grid (the first iteration, or the one stored in the checkpoint). An iteration that doesn't match (point count or
+coordinates beyond `--coord-check-tol`) is skipped, the run carries on, and at the end of the averaging the skipped
+iterations are listed with the reason and their block files, and saved to `skipped_<VAR>.txt` (03) or
+`skipped_iterations.txt` (04). The averages and `n` use only the iterations that matched
+(`Accumulated 3 of 4 iteration(s)`). The run only fails if every other iteration is skipped.
+
 Use only the newest files with `--last N` (all of 01–04): for each block the last `N`
 iterations are kept (e.g. `--last 50` = the 50 newest files of every block). It is applied after
 `--iters`. An iteration that would be left with a block missing is dropped with a warning.

@@ -110,7 +110,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from nob_tools import discover_iterations, select_last_per_block, write_dat
+from nob_tools import discover_iterations, select_last_per_block, report_skipped, write_dat
 from nob_tools.nusselt import (compute_level_means, nusselt_from_levels, nusselt_series,
                                pe_self_check, thermal_bl, nu_from_dissipation)
 
@@ -209,8 +209,9 @@ def main():
         workers=args.workers, max_ram_gb=args.max_ram_gb,
         safety_factor=args.safety_factor, ram_margin=args.ram_margin,
         area_weights=args.area_weights, Lx=args.Lx, Ly=args.Ly)
-    print(f"\nAveraged {lev['n_accum']} iteration(s), {len(lev['z_levels'])} Z levels, "
+    print(f"\nAveraged {lev['n_accum']} of {len(by_iter)} iteration(s), {len(lev['z_levels'])} Z levels, "
           f"gradient mode: {lev['mode']}")
+    report_skipped(lev["skipped"], by_iter, os.path.join(args.output_dir, "skipped_iterations.txt"))
 
     r = nusselt_from_levels(lev["z_levels"], lev["conv"], lev["cond"], lev["Tm"], pe,
                             k_ref=1.0, delta_T=1.0 / args.ec_pr, H=1.0,

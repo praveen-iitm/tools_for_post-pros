@@ -68,6 +68,7 @@ from nob_tools import (
     ALL_VAR_NAMES,
     discover_iterations,
     select_last_per_block,
+    report_skipped,
     time_average_field_checkpointed,
     reference_connectivity,
     horizontal_profile,
@@ -145,13 +146,15 @@ def main():
     # sized to available RAM, with each result checkpointed to disk -- see
     # nob_tools/time_average.py.
     ckpt_dir = args.checkpoint_dir or os.path.join(args.output_dir, f"checkpoint_{var}")
+    skipped = []
     xyz_ref, mean_field, n_accum, n_total = time_average_field_checkpointed(
-        by_iter, var_idx, ckpt_dir, resume=not args.no_resume,
+        by_iter, var_idx, ckpt_dir, resume=not args.no_resume, skipped=skipped,
         coord_tol=args.coord_tol, coord_check_tol=args.coord_check_tol,
         workers=args.workers, max_ram_gb=args.max_ram_gb,
         safety_factor=args.safety_factor, ram_margin=args.ram_margin,
     )
     print(f"\nAccumulated {n_accum} of {n_total} iteration(s)")
+    report_skipped(skipped, by_iter, os.path.join(args.output_dir, f"skipped_{var}.txt"))
     print(f"{var} mean range: [{mean_field.min():.6g}, {mean_field.max():.6g}]")
 
     var_name = f"{var}_mean"

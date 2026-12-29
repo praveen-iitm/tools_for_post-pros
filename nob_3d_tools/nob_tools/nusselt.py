@@ -330,7 +330,7 @@ def compute_level_means(by_iter, ckpt_dir, resume=True, mode="auto", t_ref=None,
                         coord_tol=1e-6, coord_check_tol=1e-5, z_tol=1e-8, xy_tol=1e-6,
                         node_dtype=np.float64, workers=None, max_ram_gb=None,
                         safety_factor=4.0, ram_margin=0.8, verbose=True, area_weights="auto",
-                        Lx=None, Ly=None):
+                        Lx=None, Ly=None, skipped=None):
     """
     Time-average, per Z level, the convective term rho*cp*w*(T-T_ref), the
     conductive term kappa*dT/dz and T, restartably (see module docstring).
@@ -343,6 +343,8 @@ def compute_level_means(by_iter, ckpt_dir, resume=True, mode="auto", t_ref=None,
     items = list(by_iter.items())
     if not items:
         raise ValueError("by_iter is empty -- nothing to average")
+    if skipped is None:
+        skipped = []
     if mode not in ("auto", "columns", "fe"):
         raise ValueError(f"mode must be auto/columns/fe, got {mode!r}")
     if area_weights not in ("auto", "on", "off"):
@@ -481,12 +483,13 @@ def compute_level_means(by_iter, ckpt_dir, resume=True, mode="auto", t_ref=None,
             n_done = 0
             for future in as_completed(futures):
                 result = future.result()
-                if result["status"] == "error":
-                    for f in futures:
-                        f.cancel()
-                    raise ValueError(f"iter {result['iter']}: {result['error']} -- aborted "
-                                     f"(finished iterations are kept in {ckpt_dir}; rerun to resume).")
                 n_done += 1
+                if result["status"] == "error":
+                    skipped.append((result["iter"], result["error"]))
+                    if verbose:
+                        print(f"[iter {result['iter']}] SKIPPED: {result['error']} "
+                              f"({n_done}/{len(pending)})", flush=True)
+                    continue
                 if verbose:
                     print(f"[iter {result['iter']}] saved ({n_done}/{len(pending)})", flush=True)
     elif verbose:
@@ -494,6 +497,10 @@ def compute_level_means(by_iter, ckpt_dir, resume=True, mode="auto", t_ref=None,
 
     L = layout["n_levels"]
     conv_it, cond_it, Tm_it, mf_it, diss_it = [], [], [], [], []
+    bad = {it for it, _ in skipped}
+    items = [(it, b) for it, b in items if it not in bad]
+    if not items:
+        raise ValueError("every iteration was skipped (grid mismatch) -- nothing to average.")
     for it, _ in items:
         with np.load(_iter_path(ckpt_dir, it)) as f:
             if f["conv"].shape != (L,):
@@ -513,7 +520,7 @@ def compute_level_means(by_iter, ckpt_dir, resume=True, mode="auto", t_ref=None,
             "iters": [it for it, _ in items], "conv_it": conv_it, "cond_it": cond_it,
             "Tm_it": Tm_it, "n_accum": len(items), "mode": mode_used, "t_ref": t_ref_used,
             "n_points": int(xyz_ref.shape[0]), "xy_spacing": xy_spacing_info(xyz_ref, layout), "area_weights": use_w,
-            "Lx": Lx_used, "Ly": Ly_used,
+            "Lx": Lx_used, "Ly": Ly_used, "skipped": list(skipped),
             "diss_it": np.array(diss_it) if dissipation else None,
             "diss": float(np.mean(diss_it)) if dissipation else None}
 

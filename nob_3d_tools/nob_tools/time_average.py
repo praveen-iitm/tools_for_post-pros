@@ -123,7 +123,7 @@ def compute_reference_grid(blocks, var_idx, coord_tol=1e-6, node_dtype=np.float3
 
 def time_average_field(by_iter, var_idx, coord_tol=1e-6, coord_check_tol=1e-5,
                         node_dtype=np.float32, workers=None, max_ram_gb=None,
-                        safety_factor=3.0, ram_margin=0.8, verbose=True):
+                        safety_factor=3.0, ram_margin=0.8, verbose=True, skipped=None):
     """
     Time-average one field across every iteration in by_iter (as returned
     by discover_iterations), reading+merging each iteration's blocks in
@@ -135,14 +135,17 @@ def time_average_field(by_iter, var_idx, coord_tol=1e-6, coord_check_tol=1e-5,
         n_accum    : number of iterations actually accumulated
         n_total    : number of iterations found in by_iter
 
-    Raises ValueError immediately if any iteration's grid doesn't match
-    the reference (point count or coordinates) -- this is a correctness
-    check, not a warning, since a silent mismatch would corrupt the
-    average with no visible symptom.
+    An iteration whose grid doesn't match the reference (point count or
+    coordinates) is NOT averaged: it is skipped, the run continues, and it is
+    appended to the `skipped` list (if given) as (iteration, reason) so the
+    caller can report it at the end. ValueError is raised only if every
+    remaining iteration fails.
     """
     items = list(by_iter.items())
     if not items:
         raise ValueError("by_iter is empty -- nothing to average")
+    if skipped is None:
+        skipped = []
 
     first_it, first_blocks = items[0]
     remaining = items[1:]
@@ -180,12 +183,11 @@ def time_average_field(by_iter, var_idx, coord_tol=1e-6, coord_check_tol=1e-5,
             result = future.result()
             it = result["iter"]
             if result["status"] == "error":
-                # Stop pending work rather than waiting on iterations we're
-                # about to discard anyway (already-running tasks still
-                # finish -- cancel() only affects ones not yet started).
-                for f in futures:
-                    f.cancel()
-                raise ValueError(f"iter {it}: {result['error']} -- averaging aborted.")
+                skipped.append((it, result["error"]))
+                n_done += 1
+                if verbose:
+                    print(f"[iter {it}] SKIPPED: {result['error']}", flush=True)
+                continue
 
             sum_field += result["field"]
             n_accum += 1
@@ -194,6 +196,8 @@ def time_average_field(by_iter, var_idx, coord_tol=1e-6, coord_check_tol=1e-5,
                 print(f"[iter {it}] accumulated ({n_done}/{len(remaining)})")
             del result
 
+    if remaining and n_accum == 1 and len(skipped) == len(remaining):
+        raise ValueError("every iteration after the first was skipped (grid mismatch) -- see messages above.")
     mean_field = (sum_field / n_accum).astype(np.float32)
     return xyz_ref, mean_field, n_accum, len(items)
 
@@ -201,7 +205,7 @@ def time_average_field(by_iter, var_idx, coord_tol=1e-6, coord_check_tol=1e-5,
 def time_average_field_checkpointed(by_iter, var_idx, ckpt_dir, resume=True,
                                     coord_tol=1e-6, coord_check_tol=1e-5,
                                     node_dtype=np.float32, workers=None, max_ram_gb=None,
-                                    safety_factor=3.0, ram_margin=0.8, verbose=True):
+                                    safety_factor=3.0, ram_margin=0.8, verbose=True, skipped=None):
     """
     Same result as time_average_field, but restartable and RAM-light.
 
@@ -219,11 +223,17 @@ def time_average_field_checkpointed(by_iter, var_idx, ckpt_dir, resume=True,
 
     resume=False wipes any existing checkpoint files first.
 
+    An iteration whose grid doesn't match the reference is skipped (no file is
+    written for it), the run continues, and it is appended to `skipped` (if
+    given) as (iteration, reason). n_accum counts only averaged iterations.
+
     Returns: (xyz_ref, mean_field, n_accum, n_total) like time_average_field.
     """
     items = list(by_iter.items())
     if not items:
         raise ValueError("by_iter is empty -- nothing to average")
+    if skipped is None:
+        skipped = []
     os.makedirs(ckpt_dir, exist_ok=True)
     ref_path = os.path.join(ckpt_dir, "ref_xyz.npy")
     meta_path = os.path.join(ckpt_dir, "meta.json")
@@ -306,12 +316,13 @@ def time_average_field_checkpointed(by_iter, var_idx, ckpt_dir, resume=True,
             n_done = 0
             for future in as_completed(futures):
                 result = future.result()
-                if result["status"] == "error":
-                    for f in futures:
-                        f.cancel()
-                    raise ValueError(f"iter {result['iter']}: {result['error']} -- averaging aborted "
-                                     f"(finished iterations are kept in {ckpt_dir}; rerun to resume).")
                 n_done += 1
+                if result["status"] == "error":
+                    skipped.append((result["iter"], result["error"]))
+                    if verbose:
+                        print(f"[iter {result['iter']}] SKIPPED: {result['error']} "
+                              f"({n_done}/{len(pending)})", flush=True)
+                    continue
                 if verbose:
                     print(f"[iter {result['iter']}] saved ({n_done}/{len(pending)})", flush=True)
     elif verbose:
@@ -320,15 +331,19 @@ def time_average_field_checkpointed(by_iter, var_idx, ckpt_dir, resume=True,
     # Streaming reduction: one iteration file in RAM at a time.
     n_pts = xyz_ref.shape[0]
     sum_field = np.zeros(n_pts, dtype=np.float64)
-    for it, _ in items:
+    bad = {it for it, _ in skipped}
+    good = [it for it, _ in items if it not in bad]
+    if not good:
+        raise ValueError("every iteration was skipped (grid mismatch) -- nothing to average.")
+    for it in good:
         arr = np.load(_iter_path(ckpt_dir, it))
         if arr.shape != (n_pts,):
             raise ValueError(f"{_iter_path(ckpt_dir, it)} has shape {arr.shape}, expected ({n_pts},). "
                              "Delete it (or use --no-resume) and rerun.")
         sum_field += arr
         del arr
-    n_accum = len(items)
-    return xyz_ref, (sum_field / n_accum).astype(np.float32), n_accum, n_accum
+    n_accum = len(good)
+    return xyz_ref, (sum_field / n_accum).astype(np.float32), n_accum, len(items)
 
 
 def reference_connectivity(by_iter, var_idx, ckpt_dir, ref_xyz, coord_tol=1e-6,
@@ -352,20 +367,27 @@ def reference_connectivity(by_iter, var_idx, ckpt_dir, ref_xyz, coord_tol=1e-6,
             print(f"Loaded cached connectivity ({conn.shape[0]:,} elements) from {path}")
         return conn
 
-    it, blocks = next(iter(by_iter.items()))
-    if verbose:
-        print(f"Reading connectivity from iter {it} ({len(blocks)} block(s))...")
-    data, conn = assemble_iteration_variable(
-        blocks, var_idx, include_connectivity=True, coord_tol=coord_tol,
-        node_dtype=node_dtype, conn_dtype=conn_dtype, log_prefix=f"[iter {it}] ",
-    )
-    if data.shape[0] != ref_xyz.shape[0]:
-        raise ValueError(f"connectivity iteration has {data.shape[0]:,} nodes, reference grid has "
-                         f"{ref_xyz.shape[0]:,} -- can't attach connectivity to the averaged field.")
-    max_diff = float(np.abs(data[:, :3] - ref_xyz).max())
-    if max_diff > coord_check_tol:
-        raise ValueError(f"node order differs from the reference grid (max coord diff {max_diff:.3g}) "
-                         "-- can't attach connectivity to the averaged field.")
+    last_err = None
+    for it, blocks in by_iter.items():
+        if verbose:
+            print(f"Reading connectivity from iter {it} ({len(blocks)} block(s))...")
+        data, conn = assemble_iteration_variable(
+            blocks, var_idx, include_connectivity=True, coord_tol=coord_tol,
+            node_dtype=node_dtype, conn_dtype=conn_dtype, log_prefix=f"[iter {it}] ",
+        )
+        if data.shape[0] != ref_xyz.shape[0]:
+            last_err = (f"iter {it}: connectivity iteration has {data.shape[0]:,} nodes, reference grid "
+                        f"has {ref_xyz.shape[0]:,}")
+        elif float(np.abs(data[:, :3] - ref_xyz).max()) > coord_check_tol:
+            last_err = f"iter {it}: node order differs from the reference grid"
+        else:
+            last_err = None
+            break
+        if verbose:
+            print(f"  {last_err} -- trying the next iteration")
+    if last_err is not None:
+        raise ValueError(f"{last_err}; no iteration matches the reference grid, "
+                         "can't attach connectivity to the averaged field.")
     del data
     conn = conn.astype(np.int64, copy=False)
     _save_atomic(path, conn)
@@ -392,6 +414,28 @@ def horizontal_profile(xyz_ref, field_values, z_tol=1e-8):
     profile = sum_per_z / counts
 
     return z_levels, profile, counts
+
+
+def report_skipped(skipped, by_iter, txt_path=None):
+    """
+    Print (and optionally save to txt_path) the iterations that were skipped
+    because their grid did not match the reference, with the reason and the
+    block files involved. Prints a one-line all-clear if nothing was skipped.
+    """
+    if not skipped:
+        print("All iterations matched the reference grid.")
+        return
+    lines = [f"{len(skipped)} iteration(s) skipped (grid did not match the reference):"]
+    for it, reason in sorted(skipped):
+        lines.append(f"  iter {it}: {reason}")
+        for blk, fp in by_iter.get(it, []):
+            lines.append(f"      {fp}")
+    text = "\n".join(lines)
+    print("\n" + text)
+    if txt_path:
+        with open(txt_path, "w") as f:
+            f.write(text + "\n")
+        print(f"(list saved to {txt_path})")
 
 
 def write_profile_dat(filepath, z_levels, profile, names=("Z", "value")):
